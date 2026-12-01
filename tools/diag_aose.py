@@ -5,7 +5,7 @@ For those detections (COCO-source test images): score bins, rank in the top-100,
 an 'unknown' entry into the top-100, whether the unknown GT is hit by some unknown detection, and the unknown GT size.
 Also per image: known / unknown detections and distinct queries in the top-100.
 
-  uv run python tools/diag_aose.py -c configs/uniq_detr.yml -r outputs/g4_8/best.pth
+  uv run python tools/diag_aose.py -c configs/uniq_detr_g4_8.yml -r outputs/g4_8/best.pth
 """
 import argparse
 import json

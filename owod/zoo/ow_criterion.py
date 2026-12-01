@@ -76,6 +76,22 @@ G4-12 (enc_dense_weight > 0; analysis/UNK_MISS_ANALYSIS.md 5.2 A): the encoder l
     best-overlapping proposal is always one. VFL (target = IoU) + L1 + GIoU on the positives, normalised by their
     number. Unless enc_dense_unk_neg, the unknown column has no negatives here (most unknown objects carry no pseudo
     box; its background suppression stays with the one-to-one encoder loss).
+G4-13 (enc_dense_box = False): G4-12 without the dense L1 / GIoU. G4-12 halved the share of unknown objects lost at
+    query selection, but the share with no proposal at IoU >= 0.5 rose 16% -> 41%: regressing every proposal that
+    overlaps a known / pseudo box towards it likely pulls proposals off nearby unlabelled objects.
+G4-14 (enc_dense_unk_only = True, with enc_dense_box = False): G4-13 restricted to the unknown column and the
+    pseudo-unknown boxes. G4-13's dense VFL also made many proposals around each known GT known-class positives, which
+    likely crowd the selected slots (unknowns lost at query selection rose 19.3% -> 22.0%).
+G4-15 (heldout_as_unk = True, with the decoder's heldout_k > 0 and pseudo_score = 'ext'): F3's held-out known classes,
+    but their GT boxes become pseudo-unknown boxes (label num_classes - 1) instead of feeding a separate 'unlabelled
+    object' head, so they train the unknown column of the decoder and (enc_pseudo) the encoder exactly as the teacher's
+    pseudo boxes do. Unlike the pseudo boxes (precision ~10%, 64% large), they are exact and cover every object size.
+G4-16 (outputs['unk_log_w'], unk_w_pp; analysis/UNK_MISS_ANALYSIS.md 5.15): the unknown weight w is learned without any
+    unknown label. The unknown score u(q) (OWPostProcessor.scores with the inference settings unk_w_pp, x area^a) is a
+    class-agnostic objectness, so it also fires on known objects; there the known score p(c|q) of the same query is the
+    reference scale. For each known GT, q = the query with IoU >= 0.5 and the highest p(c|q) (final layer); loss_unk_w =
+    mean |log w - (log p(c|q) - log u(q))|, gradient into log w only, so log w tracks the median of the gap and w * u is
+    on the known-score scale in the shared top-100 ranking.
 """
 
 import collections
@@ -148,6 +164,10 @@ class OWCriterion(RTDETRCriterionv2):
                  enc_dense_weight=0.0,      # G4-12: dense loss over every encoder proposal (0 = off)
                  enc_dense_iou=0.5,         # G4-12: proposal IoU with a GT to be its positive
                  enc_dense_unk_neg=False,   # G4-12: also negatives on the unknown column in the dense loss
+                 enc_dense_box=True,        # G4-13: False = dense VFL only (no L1 / GIoU on the dense positives)
+                 enc_dense_unk_only=False,  # G4-14: dense positives = pseudo-unknown boxes only, loss on the unknown column only
+                 heldout_as_unk=False,      # G4-15: held-out known GT (decoder heldout_k) -> pseudo-unknown boxes
+                 unk_w_pp=None,             # G4-16: OWPostProcessor settings of the unknown score for loss_unk_w
                  o2m_k=0,                   # G4-3: GT repeats for the one-to-many group (0 = off)
                  o2m_weight=1.0,            # G4-3: weight of the one-to-many losses
                  o2m_known_slots=None,      # G4-3: classification columns used by the one-to-many VFL (None = all)
@@ -188,6 +208,15 @@ class OWCriterion(RTDETRCriterionv2):
         self.pseudo_ext_iou = pseudo_ext_iou
         self.unkneg_iou = unkneg_iou
         self.enc_dense_weight, self.enc_dense_iou, self.enc_dense_unk_neg = enc_dense_weight, enc_dense_iou, enc_dense_unk_neg
+        self.enc_dense_box = enc_dense_box
+        self.enc_dense_unk_only = enc_dense_unk_only
+        self.heldout_as_unk = heldout_as_unk
+        self.unk_w_pp = None
+        if unk_w_pp is not None:
+            from .ow_postprocessor import OWPostProcessor
+            self.unk_w_area_exp = unk_w_pp.get('unk_area_exp', 0.0)
+            self.unk_w_pp = OWPostProcessor(num_classes=num_classes - 1,
+                                            **{k: v for k, v in unk_w_pp.items() if k != 'unk_area_exp'})
         self.o2m_k = o2m_k
         self.o2m_weight = o2m_weight
         self.o2m_known_slots = o2m_known_slots
@@ -608,7 +637,10 @@ class OWCriterion(RTDETRCriterionv2):
     # ------------------------------------------------------------------ forward
     def forward(self, outputs, targets, **kwargs):
         heldout = None
-        if any('heldout_mask' in t for t in targets):
+        if self.heldout_as_unk and any('heldout_mask' in t for t in targets):
+            targets = [{'labels': torch.where(t['heldout_mask'], self.num_classes - 1, t['labels']), 'boxes': t['boxes']}
+                       for t in targets]
+        elif any('heldout_mask' in t for t in targets):
             all_boxes = [t['boxes'] for t in targets]
             held_boxes = [t['boxes'][t['heldout_mask']] for t in targets]
             targets = [{'labels': t['labels'][~t['heldout_mask']], 'boxes': t['boxes'][~t['heldout_mask']]}
@@ -619,6 +651,8 @@ class OWCriterion(RTDETRCriterionv2):
             self._ext_boxes = [t['boxes'][t['labels'] == unk] for t in targets]
             targets = [{'labels': t['labels'][t['labels'] != unk], 'boxes': t['boxes'][t['labels'] != unk]} for t in targets]
         losses = self._forward(outputs, targets, **kwargs)
+        if 'unk_log_w' in outputs and 'loss_unk_w' in self.weight_dict:
+            losses['loss_unk_w'] = self.weight_dict['loss_unk_w'] * self.loss_unk_w(outputs, targets)
         if self.cat_ss and self.training:
             self._cat_update(sum(v.detach() for v in losses.values()))
         if heldout is not None and 'loss_unkobj' in self.weight_dict:
@@ -627,6 +661,31 @@ class OWCriterion(RTDETRCriterionv2):
                 if 'pred_unkobj_logits' in o:
                     losses['loss_unkobj' + ('' if i == 0 else f'_aux_{i - 1}')] = w * self._loss_unkobj(o, *heldout)
         return losses
+
+    def loss_unk_w(self, outputs, targets):
+        """G4-16: L1 between log w and log p(c|q) - log u(q) on the query that detects each known GT (see module doc)."""
+        with torch.no_grad():
+            o = {k: outputs[k] for k in ('pred_logits', 'pred_boxes', 'pred_unk_logits', 'pred_quality_logits',
+                                         'pred_primary_logits') if k in outputs}
+            if 'pred_obj' in outputs:
+                o['pred_objectness'] = outputs['obj_heads'][outputs['obj_key']].objectness(outputs['pred_obj'])
+            s = self.unk_w_pp.scores(o).float()
+            area = (outputs['pred_boxes'][..., 2] * outputs['pred_boxes'][..., 3]).float().clamp(min=1e-6)
+            u = s[..., -1] * area ** self.unk_w_area_exp
+            gaps = []
+            for b, t in enumerate(targets):
+                if not len(t['boxes']):
+                    continue
+                iou = box_iou(box_cxcywh_to_xyxy(t['boxes'].float()), box_cxcywh_to_xyxy(outputs['pred_boxes'][b].float()))[0]
+                p = s[b][:, t['labels']].T                                     # [T, Q]: p(class of GT | q)
+                p = torch.where(iou >= 0.5, p, torch.full_like(p, -1.))
+                best, q = p.max(1)
+                ok = best > 0
+                gaps.append(best[ok].clamp(min=1e-9).log() - u[b, q[ok]].clamp(min=1e-9).log())
+            gaps = torch.cat(gaps) if gaps else torch.zeros(0, device=u.device)
+        if not len(gaps):
+            return outputs['unk_log_w'] * 0.
+        return (outputs['unk_log_w'] - gaps).abs().mean()
 
     def _forward_randbox(self, outputs, targets):
         """RandBox / OrthogonalDet: SimOTA matching per layer, known losses normalised by matched-query count,
@@ -669,6 +728,9 @@ class OWCriterion(RTDETRCriterionv2):
         """G4-12: logits [B, L, C], boxes [B, L, 4] (cxcywh, sigmoid), valid [B, L]; targets with known + pseudo GT."""
         onehot, score = torch.zeros_like(logits), torch.zeros_like(logits)
         src, tgt = [], []
+        if self.enc_dense_unk_only:
+            targets = [{'labels': t['labels'][t['labels'] == logits.shape[-1] - 1],
+                        'boxes': t['boxes'][t['labels'] == logits.shape[-1] - 1]} for t in targets]
         for b, t in enumerate(targets):
             T = len(t['boxes'])
             if not T:
@@ -692,6 +754,8 @@ class OWCriterion(RTDETRCriterionv2):
         weight = self.alpha * F.sigmoid(logits).detach().pow(self.gamma) * (1 - onehot) + score
         if not self.enc_dense_unk_neg:
             weight[..., -1] = weight[..., -1] * onehot[..., -1]
+        if self.enc_dense_unk_only:
+            weight[..., :-1] = 0
         weight = weight * valid[..., None].to(weight.dtype)
         vfl = F.binary_cross_entropy_with_logits(logits, score, weight=weight, reduction='sum') / num_pos
         if src:
@@ -702,6 +766,8 @@ class OWCriterion(RTDETRCriterionv2):
         else:
             l1 = giou = logits.sum() * 0
         w = self.enc_dense_weight
+        if not self.enc_dense_box:
+            return {'loss_enc_dense_vfl': w * self.weight_dict['loss_vfl'] * vfl}
         return {'loss_enc_dense_vfl': w * self.weight_dict['loss_vfl'] * vfl,
                 'loss_enc_dense_bbox': w * self.weight_dict['loss_bbox'] * l1,
                 'loss_enc_dense_giou': w * self.weight_dict['loss_giou'] * giou}

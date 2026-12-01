@@ -1,0 +1,36 @@
+# UniQ-DETR (G4-16: learned unknown weight w), M-OWODB Task 4 stage 1: configs/uniq_t4_train.yml from the Task-3
+# UniQ-DETR model (outputs/uniq16_t3/ft/last.pth; log w carried over by tools/expand_classes.py) with log w trained as in
+# configs/g4_16.yml (lr 0.01, loss_unk_w on the known GT of this stage, known_slots 80). Pseudo-unknown boxes minus the
+# Task-3 UniQ-DETR model's known detections (data/pseudo_unk/t4_train_u16_k5.json).
+__include__: ['./uniq_t4_train.yml']
+output_dir: ./outputs/uniq16_t4/train
+OWRTDETRTransformerv2:
+  learn_unk_weight: True
+OWCriterion:
+  unk_w_pp: {unk_score: learned_qr, known_score: cls, known_slots: 80, unk_r_gamma: 1.0, unk_q_exp: 1.0,
+             unk_area_exp: 0.25}
+  weight_dict: {loss_unk_w: 0.01}
+OWPostProcessor:
+  unk_r_gamma: 1.0
+  unk_q_exp: 1.0
+  unk_area_exp: 0.25
+  learned_unk_weight: True
+optimizer:
+  type: AdamW
+  params:
+    -
+      params: '^(?=.*unk_log_w).*$'
+      lr: 0.01
+      weight_decay: 0.
+    -
+      params: '^(?=.*backbone)(?!.*norm).*$'
+      lr: 0.000001
+    -
+      params: '^(?=.*(?:encoder|decoder))(?=.*(?:norm|bn))(?!.*unk_log_w).*$'
+      weight_decay: 0.
+  lr: 0.00001
+  betas: [0.9, 0.999]
+  weight_decay: 0.0001
+train_dataloader:
+  dataset:
+    ann_file: data/pseudo_unk/t4_train_u16_k5.json

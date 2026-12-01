@@ -1,4 +1,4 @@
-# UniQ-DETR inference for Task 4 (README): the Task-1 settings (configs/uniq_detr.yml, w 12) on the Task-4 model
+# UniQ-DETR inference for Task 4 (README): the Task-1 settings (configs/uniq_detr_g4_8.yml, w 12) on the Task-4 model
 # (configs/uniq_t4_ft.yml, outputs/uniq_t4/ft/last.pth).
 __include__: ['./uniq_t4_ft.yml']
 OWPostProcessor:

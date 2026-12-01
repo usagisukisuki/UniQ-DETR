@@ -1,0 +1,10 @@
+# G4-15 (analysis/UNK_MISS_ANALYSIS.md 5.12): G4-8 + 3 random known classes per iteration held out as unknowns. Their GT
+# boxes join the teacher's pseudo-unknown boxes (decoder unknown column and encoder proposals), giving exact unknown
+# positives of every size (the pseudo boxes: precision ~10%, 64% large). F3 (docs/NEXT_STEPS.md) used the same hold-out
+# for a separate 'unlabelled object' head instead.
+__include__: ['./g4_8.yml']
+output_dir: ./outputs/g4_15
+OWRTDETRTransformerv2:
+  heldout_k: 3
+OWCriterion:
+  heldout_as_unk: True

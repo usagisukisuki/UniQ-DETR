@@ -1,0 +1,31 @@
+# UniQ-DETR (G4-16: learned unknown weight w), M-OWODB Task 3 stage 2: configs/uniq_t3_ft.yml (exemplar fine-tuning)
+# from configs/uniq16_t3_train.yml, log w trained as there. Also the Task-3 inference config (learned w).
+__include__: ['./uniq_t3_ft.yml']
+output_dir: ./outputs/uniq16_t3/ft
+OWRTDETRTransformerv2:
+  learn_unk_weight: True
+OWCriterion:
+  unk_w_pp: {unk_score: learned_qr, known_score: cls, known_slots: 60, unk_r_gamma: 1.0, unk_q_exp: 1.0,
+             unk_area_exp: 0.25}
+  weight_dict: {loss_unk_w: 0.01}
+OWPostProcessor:
+  unk_r_gamma: 1.0
+  unk_q_exp: 1.0
+  unk_area_exp: 0.25
+  learned_unk_weight: True
+optimizer:
+  type: AdamW
+  params:
+    -
+      params: '^(?=.*unk_log_w).*$'
+      lr: 0.01
+      weight_decay: 0.
+    -
+      params: '^(?=.*backbone)(?!.*norm).*$'
+      lr: 0.00001
+    -
+      params: '^(?=.*(?:encoder|decoder))(?=.*(?:norm|bn))(?!.*unk_log_w).*$'
+      weight_decay: 0.
+  lr: 0.0001
+  betas: [0.9, 0.999]
+  weight_decay: 0.0001

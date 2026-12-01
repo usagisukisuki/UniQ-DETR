@@ -14,14 +14,14 @@ run() {  # name task config ckpt grid...
   grep -A6 'per setting' outputs/logs/eval_ap_${n}_t$t.log | grep full
 }
 B=configs/baselines/tasks
-run uniq_detr 1 configs/uniq_detr.yml outputs/g4_8/best.pth unk_weight=12
+run uniq_detr 1 configs/uniq_detr.yml outputs/g4_16/best.pth learned_unk_weight=1
 run prob_rt 1 configs/b_prob_rt.yml outputs/e2_obj/best.pth nms_iou=None,0.7 unk_weight=0.6,0.7
 run owdetr_rt 1 configs/baselines/owdetr_rt.yml outputs/b_owdetr_rt/best.pth nms_iou=None,0.5 unk_weight=32,128
 run cat_rt 1 configs/baselines/cat_rt.yml outputs/b_cat_rt/best.pth nms_iou=None,0.7 unk_weight=2,16
 run randbox_rt 1 configs/baselines/randbox_rt.yml outputs/b_randbox_rt/best.pth nms_iou=0.5 unk_weight=256
 run orthogonaldet_rt 1 configs/baselines/orthogonaldet_rt.yml outputs/b_orthogonaldet_rt/best.pth nms_iou=0.5 unk_weight=8
 for t in 2 3 4; do
-  run uniq_detr $t configs/uniq_detr_t$t.yml outputs/uniq_t$t/ft/last.pth unk_weight=12
+  run uniq_detr $t configs/uniq16_t${t}_ft.yml outputs/uniq16_t$t/ft/last.pth learned_unk_weight=1
   run prob_rt $t $B/prob_rt_t${t}_ft.yml outputs/prob_rt_t$t/ft/last.pth nms_iou=None,0.7 unk_weight=0.6,0.7
   run owdetr_rt $t $B/owdetr_rt_t${t}_ft.yml outputs/owdetr_rt_t$t/ft/last.pth nms_iou=None,0.5 unk_weight=32,128
   run cat_rt $t $B/cat_rt_t${t}_ft.yml outputs/cat_rt_t$t/ft/last.pth nms_iou=None,0.7 unk_weight=2,16

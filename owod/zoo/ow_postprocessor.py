@@ -21,6 +21,7 @@ in PROB) are returned. Unknown label index == num_classes.
 
 Known/unknown balance in the shared top-100 (docs/PART1_RESULTS.md):
   unk_weight  s_unk is multiplied by this factor before ranking (1.0 = off)
+  learned_unk_weight  G4-16: use w = exp(outputs['unk_log_w']) (learned by OWCriterion loss_unk_w) instead of unk_weight
   unk_slots   at most this many of the top-100 are unknown; the known top-(100 - n) and the
               unknown top-n are selected separately (None = off, one shared ranking)
   unk_dup_iou / unk_dup_tau
@@ -55,7 +56,8 @@ class OWPostProcessor(nn.Module):
                  unk_dup_area_ratio=None, unk_dup_cls_p=None, unk_dup_tau_hi=None, unk_v_gamma=1.0,
                  known_slots=None, known_scale=1.0, nms_iou=None, nms_pre=10000, unk_self_iou=None, unk_r_gamma=1.0,
                  unk_maxp_beta=0.0, unk_punk_delta=0.0, unk_o_exp=1.0, unk_u_exp=1.0, unk_q_exp=1.0,
-                 unk_notk_beta=0.0, unk_area_exp=0.0, known_r_gamma=0.0, one_label=False):
+                 unk_notk_beta=0.0, unk_area_exp=0.0, known_r_gamma=0.0, one_label=False,
+                 learned_unk_weight=False):
         super().__init__()
         assert unk_score in ('c1', 'maha', 'msp', 'energy', 'learned', 'learned_q', 'su_q',
                              'v', 'su_v', 'learned_v', 'learned_q_v', 'learned_qr', 'cls_last', 'cls_last_closed', 'none')
@@ -66,6 +68,7 @@ class OWPostProcessor(nn.Module):
         self.known_score = known_score
         self.energy_temperature = energy_temperature
         self.unk_weight = unk_weight
+        self.learned_unk_weight = bool(learned_unk_weight)
         self.unk_slots = unk_slots
         self.unk_dup_iou = unk_dup_iou
         self.unk_dup_tau = unk_dup_tau
@@ -205,7 +208,10 @@ class OWPostProcessor(nn.Module):
                      torch.ones_like(ov).triu(1).transpose(1, 2))                    # q' ranks above q
             sup = (ov & higher).any(-1)
             scores = torch.cat([scores[..., :-1], scores[..., -1:] * (~sup).unsqueeze(-1)], dim=-1)
-        if has_unk and self.unk_weight != 1.0:
+        if has_unk and self.learned_unk_weight:
+            assert 'unk_log_w' in outputs, 'learned_unk_weight needs a model trained with learn_unk_weight'
+            scores = torch.cat([scores[..., :-1], scores[..., -1:] * outputs['unk_log_w'].detach().float().exp()], dim=-1)
+        elif has_unk and self.unk_weight != 1.0:
             scores = torch.cat([scores[..., :-1], scores[..., -1:] * self.unk_weight], dim=-1)
         if self.one_label:
             scores = scores * (scores == scores.max(-1, keepdim=True).values)

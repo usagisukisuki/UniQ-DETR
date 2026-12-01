@@ -30,7 +30,7 @@ from PIL import Image  # noqa: E402
 
 from owod.data.classes import ALL_CLASSES, UNKNOWN_NAME  # noqa: E402
 
-# name, checkpoint, decoder queries (configs/uniq_detr.yml, w 12)
+# name, checkpoint, decoder queries (configs/uniq_detr_g4_8.yml, w 12)
 MODELS = [
     ('G4-6 (900 queries)', 'outputs/g4_6/best.pth', 900),
     ('G4-8 (600 queries) = UniQ-DETR', 'outputs/g4_8/best.pth', 600),
@@ -42,7 +42,7 @@ KNOWN_COLOR, OSE_COLOR, UNK_COLOR = '#1f77b4', '#ff7f0e', '#d62728'
 def run_model(ckpt, nq, out):
     import owod.register  # noqa: F401
     from src.core import YAMLConfig
-    cfg = YAMLConfig('configs/uniq_detr.yml', OWRTDETRTransformerv2={'num_queries': nq},
+    cfg = YAMLConfig('configs/uniq_detr_g4_8.yml', OWRTDETRTransformerv2={'num_queries': nq},
                      val_dataloader={'total_batch_size': 16})
     model = cfg.model
     model.load_state_dict(torch.load(ckpt, map_location='cpu')['ema']['module'])

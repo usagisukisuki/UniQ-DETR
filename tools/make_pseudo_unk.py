@@ -19,7 +19,7 @@ Two modes:
   # the GT; --exclude-* drops candidates on the previous task's model's confident known detections as well
   uv run python tools/make_pseudo_unk.py -c configs/e2_obj.yml -r outputs/e2_pilot_bn/last.pth --num-known 40 \
       --ann data/mowodb/t2_train.json --out-prefix data/pseudo_unk/t2_train_e2ep2_cons --ks 5 \
-      --exclude-config configs/uniq_detr.yml --exclude-ckpt outputs/g4_8/best.pth --exclude-known 20
+      --exclude-config configs/uniq_detr_g4_8.yml --exclude-ckpt outputs/g4_8/best.pth --exclude-known 20
 """
 import argparse
 import copy
@@ -118,6 +118,24 @@ def score(res, gt, K, ks):
                 rec += float(on.any(0).sum())
         print(f'  k={k:2d}  boxes/image {kept / len(res):.2f}  precision {100 * hit / max(kept, 1):5.1f}  '
               f'recall {100 * rec / max(n_unk, 1):5.1f}  (images {len(res)}, unknown GT {n_unk})', flush=True)
+        # by unknown GT size (box area in pixels, COCO bins) and the size mix of the kept pseudo boxes
+        size = lambda b: torch.bucketize((b[:, 2] - b[:, 0]) * (b[:, 3] - b[:, 1]), torch.tensor([32. ** 2, 96. ** 2]))
+        n_sz, rec_sz, kept_sz, hit_sz = torch.zeros(3), torch.zeros(3), torch.zeros(3), torch.zeros(3)
+        for iid, (b, *_) in res.items():
+            gu = boxes_of([a for a in anns[iid] if a['category_id'] >= K])
+            sel = b[:k]
+            if len(gu):
+                n_sz += torch.bincount(size(gu), minlength=3)
+            if len(sel):
+                kept_sz += torch.bincount(size(sel), minlength=3)
+            if len(gu) and len(sel):
+                on = iou(sel, gu) >= 0.5
+                rec_sz += torch.bincount(size(gu)[on.any(0)], minlength=3)
+                hit_sz += torch.bincount(size(sel)[on.any(1)], minlength=3)
+        print('        by size (small / medium / large): unknown GT ' + ' / '.join(f'{int(n)}' for n in n_sz)
+              + ' | recall ' + ' / '.join(f'{100 * r / max(n, 1):.1f}' for r, n in zip(rec_sz, n_sz))
+              + ' | pseudo boxes ' + ' / '.join(f'{100 * c / max(kept_sz.sum(), 1):.0f}%' for c in kept_sz)
+              + ' | precision ' + ' / '.join(f'{100 * h / max(c, 1):.1f}' for h, c in zip(hit_sz, kept_sz)), flush=True)
 
 
 def write(res, gt, K, ks, prefix, ckpt):

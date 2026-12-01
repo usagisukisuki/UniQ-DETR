@@ -9,19 +9,20 @@
 
 ## Highlights
 
-This is the official implementation of UniQ-DETR: **Real-Time Open-World Object Detection with Unique Queries for Unknown Objects**
-
-- **NMS Free：** 推論は元の RT-DETRv2 と同じく topk だけです。NMS も重複除去も使いません。
-- **Unique Queries：** クラスによらない 1 対 1 ヘッド r を持ちます。r は、物体ごとに代表のクエリを 1 個だけ選ぶように学習するので、未知物体の重複も NMS なしで抑えられます。
-- **Self-Supervised Pseudo-Labels：** 学習初期の自分自身を教師にして、未知物体の疑似ラベルを作ります。外部のモデル（SAM など）は使いません。
-- **Performance：** M-OWODB Task 1 で **U-Recall 29.92**（Known AP50 63.78）、**約 109 FPS** です（RTX 4090、fp32、バッチ 1）。パラメータ数は元の RT-DETRv2 から +8,223（+0.019%）だけです。U-Recall は、NMS ありの比較手法も含めて最高です（OW-DETR-RT は NMS 0.5 で 27.23）。
-
 <p align="center">
   <img src="analysis/figs/params_rtdetrv2_vs_uniq.png" alt="RT-DETRv2 vs UniQ-DETR (model size and speed)" width="100%">
 </p>
 <p align="center">
   <img src="analysis/figs/acc_fps_urecall_map.png" alt="Accuracy vs. speed on M-OWODB Task 1" width="100%">
 </p>
+
+This is the official implementation of UniQ-DETR: **Real-Time Open-World Object Detection with Unique Queries for Unknown Objects**
+
+- **NMS Free：** Inference relies solely on top-k selection like the original RT-DETRv2.
+- **Unique Queries：** Class-independent one-to-one head.
+- **Self-Supervised Pseudo-Labels：** Generate pseudo-labels for unknown objects.
+- **Learned Unknown Weight：** The weight between known and unknown scores is learned from known objects only.
+- **Performance：** U-Recall 29.66, 109 FPS (RTX 4090)
 
 ## Records
 
@@ -34,20 +35,21 @@ This is the official implementation of UniQ-DETR: **Real-Time Open-World Object 
 | 2026-11-04 | G4-4 | 600 クエリで学習 | 62.87 | 27.24 |
 | 2026-11-05 | G4-4（推論の改良） | 900 クエリで推論、未知スコアに箱の面積の項を追加 | 63.53 | 28.69 |
 | 2026-11-06 | G4-6 | r も疑似ラベルの箱で学習、未知スコアの r の指数を 0.5 → 1、900 クエリで推論 | 63.78 | 29.63 |
-| 2026-11-08 | **UniQ-DETR**（G4-8） | エンコーダの提案も疑似ラベルの箱で学習、推論は学習と同じ 600 クエリ | **64.16** | **30.76** |
+| 2026-11-08 | G4-8 | エンコーダの提案も疑似ラベルの箱で学習、推論は学習と同じ 600 クエリ（w 12） | 64.16 | 30.76 |
+| 2026-11-19 | **UniQ-DETR**（G4-16） | 未知スコアの重み w を学習で決める（12.5、未知物体の正解は使わない） | 63.64 | 30.69 |
 
 ## Results (WIP)
 
 評価の条件：
 - 1 画像 top-100 です。
 - 値はテスト全体（PROB と同じ評価）です。
-- 推論設定（w、NMS の IoU）は、テスト画像を名前の偶奇で 2 分割した片方（tune 側）で選びます。
-- 選ぶ基準は、UniQ-DETR が「tune 側の Known AP50 ≥ 63.5 のもとで U-Recall 最大」（w 12）、比較手法が「Known AP50 ≥ 61.51 のもとで U-Recall 最大」です。
+- UniQ-DETR の w は学習で決まるので、推論設定の選択はありません。
+- 比較手法の推論設定（NMS の IoU など）は、テスト画像を名前の偶奇で 2 分割した片方（tune 側）で、「Known AP50 ≥ 61.51 のもとで U-Recall 最大」として選びます。
 - 比較手法は、同じ RT-DETRv2・同じ学習レシピに移植したもの（`-RT`）です。値はそれぞれの最良の後処理でのものです（`analysis/G3_SUMMARY.md`）。
 
 | Method | Post-Pro. | Known AP50 | U-Recall | WI ↓ | A-OSE ↓ | FPS（fp32） |
 |---|---|---:|---:|---:|---:|---:|
-| **UniQ-DETR** | **topk** | 63.78 | **29.92** | 0.055 | 14,507 | 109 |
+| **UniQ-DETR** | **topk** | 63.31 | **29.66** | 0.051 | 12,457 | 109 |
 | OW-DETR-RT | NMS (0.5) | 61.92 | 27.23 | 0.055 | 14,952 | 96 |
 | CAT-RT | NMS (0.7) | 62.11 | 25.60 | 0.058 | 22,840 | 74 |
 | PROB-RT | NMS (0.7) | 62.54 | 24.04 | 0.072 | 9,612 | 91 |
@@ -63,9 +65,24 @@ This is the official implementation of UniQ-DETR: **Real-Time Open-World Object 
 FPS は全手法を同じ GPU（RTX 4090）で続けて測った、3 回の中央値です（fp32、バッチ 1、640×640、後処理込み、`scripts/run_bench_fps_all.sh`）。
 
 注意点：
-- **w の選び方：** UniQ-DETR は Known AP50 を優先して、基準を ≥ 63.5 に上げて w 12 を選んでいます。比較手法と同じ基準（≥ 61.51）で選ぶと w 24 になり、Known 62.63・U-Recall 31.36・A-OSE 5,889 です。
+- **w の決め方：** 学習で決まった w は 12.5 で、以前に手で選んでいた w 12 とほぼ同じです。手で選んだ w 12 の G4-8（`configs/uniq_detr_g4_8.yml`）は Known 63.78・U-Recall 29.92 で、差は実行ごとのばらつきの範囲とみています（`analysis/UNK_MISS_ANALYSIS.md` 5.16）。
+- **FPS：** w は推論ではスカラー 1 つの掛け算なので、G4-8 で測った値のままです。
 - **面積の項の公平性：** 未知スコアの面積の項を、比較手法にも掛けて確かめました。U-Recall の変化は −0.8〜+1.0pt で、最高が UniQ-DETR であることは変わりません。ただし、OrthogonalDet-RT の Known AP50 は 65.50 に上がります（report 側の値、`analysis/G4_PLAN.md` §6.6）。
 - **未達の目標：** Known AP50 は、OrthogonalDet-RT に及びません。
+
+### Tasks 1〜4
+
+PROB の手順（前の Task のモデルから、新しいクラスで段階 1、少数の画像でのファインチューニングで段階 2）で Task 4 まで進めた値です（テスト全体、学習した w）。比較手法の値は `analysis/TASKS_PLAN.md` にあります。
+
+| Task | Known AP50（Prev / Cur） | U-Recall | WI ↓ | A-OSE ↓ | 学習した w |
+|---|---|---:|---:|---:|---:|
+| 1 | 63.31 | 29.66 | 0.051 | 12,457 | 12.5 |
+| 2 | 50.49（62.73 / 38.25） | 21.49 | 0.034 | 9,287 | 17.6 |
+| 3 | 42.61（50.71 / 26.41） | 25.19 | 0.018 | 3,979 | 17.7 |
+| 4 | 38.06（42.63 / 24.37） | — | — | — | 16.5 |
+
+- U-Recall は、どの Task でも比較手法の最高を上回ります（+4.1 / +3.1 / +5.1pt）。
+- Known AP50 は、比較手法の最高より 0.0〜1.8pt 低いです。
 
 ## Methods
 
@@ -123,11 +140,22 @@ FPS は全手法を同じ GPU（RTX 4090）で続けて測った、3 回の中�
 
 - **既知の 20 列：** p(c)
 - **未知の 1 列：** w · o · σ(u) · q · σ(r) · (箱の面積)^0.25
-  - 面積は 0〜1 に正規化した値で、w = 12 です。
+  - 面積は 0〜1 に正規化した値です。
+  - w は既知と未知のスコアの釣り合いを決める重みで、学習で決めます（下の 5）。
 - スコア行列 [600 × 21] 全体から、上位 100 件を出力します。
 - 追加の計算は、要素ごとの積だけです。
 
 面積の項は、r で重複を抑えた後に残る誤検出（小さな背景の断片）を押し下げます。G4-6 では、この項で U-Recall が 28.62 から 30.48 に上がりました（tune 側の基準どおりに w を選んだ場合）。
+
+### 5. w の学習（未知物体の正解を使わない）
+
+- w を大きくすると上位 100 の枠が unknown に多く回り、U-Recall が上がって Known AP50 が下がります。以前はこの w を手で選んでいました（w 12）。
+- w を、デコーダのパラメータ log w として持たせます（`OWRTDETRTransformerv2.learn_unk_weight`）。
+- 既知 GT と IoU ≥ 0.5 で、そのクラスのスコアが最も高いクエリについて、log w を「log p(c) − log（w を除いた未知スコア）」の中央値に合わせます（L1 損失、`OWCriterion.loss_unk_w`）。
+  - unknown のスコアを、既知のスコアと同じ尺度にそろえる意味です。
+  - 使うのは既知物体だけで、未知物体の正解も疑似ラベルも使いません。
+- 勾配は log w にだけ流れるので、検出器そのものの学習は変わりません。log w の学習率は 0.01 です。
+- 学習中の w は 11.2（エポック 9）→ 12.5（エポック 49）でした。
 
 ## Getting Started
 
@@ -213,23 +241,25 @@ uv run python tools/train.py -c configs/e2_obj.yml -u epoches=2 --output-dir out
 uv run python tools/make_pseudo_unk.py -c configs/e2_obj.yml -r outputs/e2_pilot_bn/last.pth \
     --ann data/mowodb/t1_train.json --out-prefix data/pseudo_unk/e2ep2_cons --ks 5
 
-# 4. 学習（600 クエリ、r とエンコーダも疑似ラベルで学習）-> outputs/g4_8/best.pth
-uv run python tools/train.py -c configs/g4_8.yml
+# 4. 学習（600 クエリ、r とエンコーダも疑似ラベルで学習、w も学習）-> outputs/g4_16/best.pth
+uv run python tools/train.py -c configs/g4_16.yml
 
-# 5. 評価（600 クエリ、w は tune 側で選び、テスト全体の値を表示）
-uv run python tools/sweep_pp.py -c configs/uniq_detr.yml -r outputs/g4_8/best.pth --full --grid unk_weight=12,24
+# 5. 評価（600 クエリ、学習した w、テスト全体）
+uv run python tools/train.py -c configs/uniq_detr.yml --test-only -r outputs/g4_16/best.pth
 
 # 6. 速度（バッチ 1、モデル＋後処理、fp32 と AMP）
-uv run python tools/bench_fps.py -c configs/uniq_detr.yml -r outputs/g4_8/best.pth
+uv run python tools/bench_fps.py -c configs/uniq_detr.yml -r outputs/g4_16/best.pth
 ```
 
-- `scripts/run_g4_8.sh` は、手順 4 とその後の推論設定の掃引・分析をまとめて行います。
+- `scripts/run_g4_16.sh` は、手順 4 とその後の評価（学習した w と固定の w の比較）・分析をまとめて行います。
 - `-u key=value` で、YAML の設定を上書きできます。
-- テスト全体で評価するだけなら、`tools/train.py -c configs/uniq_detr.yml --test-only -r outputs/g4_8/best.pth` です（Results の表と同じ値）。
+- 手順 5 の値が Results の表の値です。
+- Task 2〜4 は `scripts/run_uniq16_tasks.sh` です（設定は `configs/uniq16_t{2,3,4}_{train,ft}.yml`、推論は `_ft.yml` のまま）。G4-8（w 12）を元にした以前の版は `scripts/run_uniq_tasks.sh` です。
 
 ### Configs
 
 `configs/uniq_detr.yml`（推論）
+→ `g4_16.yml`（w を学習）
 → `g4_8.yml`（エンコーダも疑似ラベルで学習）
 → `g4_6.yml`（r も疑似ラベルで学習）
 → `g4_4.yml`（600 クエリ）
@@ -245,16 +275,17 @@ uv run python tools/bench_fps.py -c configs/uniq_detr.yml -r outputs/g4_8/best.p
 | G4-1 | `configs/g4_1.yml` | 疑似ラベルを、学習初期の自分自身を教師にしたものに置き換え |
 | G4-4 | `configs/g4_4.yml` | 600 クエリで学習 |
 | G4-6 | `configs/g4_6.yml` | + r も疑似ラベルの箱で学習 |
-| G4-8 | `configs/g4_8.yml` | + エンコーダの提案も疑似ラベルの箱で学習（UniQ-DETR の学習設定） |
-| **UniQ-DETR** | `configs/uniq_detr.yml` | G4-8 の重みを 600 クエリで推論、面積の項を含む未知スコア |
+| G4-8 | `configs/g4_8.yml` | + エンコーダの提案も疑似ラベルの箱で学習 |
+| G4-16 | `configs/g4_16.yml` | + 未知スコアの重み w を学習（UniQ-DETR の学習設定） |
+| **UniQ-DETR** | `configs/uniq_detr.yml` | G4-16 の重みを 600 クエリで推論、面積の項を含む未知スコア、学習した w |
 
 ## Project Structure
 
 | パス | 中身 |
 |---|---|
-| `owod/zoo/ow_decoder.py` | デコーダとヘッド（o・u・q・r）、疑似ラベルの DN 除外 |
-| `owod/zoo/ow_criterion.py` | 損失（`loss_primary` = r、`_ext_pseudo` = 疑似ラベルの割り当て、`enc_pseudo` = エンコーダへの疑似ラベル） |
-| `owod/zoo/ow_postprocessor.py` | 推論のスコア（`unk_score: learned_qr`、`unk_r_gamma`、`unk_q_exp`、`unk_area_exp`）と topk |
+| `owod/zoo/ow_decoder.py` | デコーダとヘッド（o・u・q・r）、学習する log w（`unk_log_w`）、疑似ラベルの DN 除外 |
+| `owod/zoo/ow_criterion.py` | 損失（`loss_primary` = r、`_ext_pseudo` = 疑似ラベルの割り当て、`enc_pseudo` = エンコーダへの疑似ラベル、`loss_unk_w` = w） |
+| `owod/zoo/ow_postprocessor.py` | 推論のスコア（`unk_score: learned_qr`、`unk_r_gamma`、`unk_q_exp`、`unk_area_exp`、`learned_unk_weight`）と topk |
 | `owod/eval/owod_eval.py` | 評価器。PROB の `open_world_eval.py` の移植で、PROB 公式重みで論文値を再現済み（`docs/EVAL_VALIDATION.md`） |
 | `tools/` | 学習、疑似ラベル作成（`make_pseudo_unk.py`）、推論設定の掃引（`sweep_pp.py`）、分析（`diag_unk_*.py`）、速度（`bench_fps.py`） |
 | `configs/baselines/` | 比較手法の RT-DETRv2 への移植（OW-DETR、CAT、RandBox、OrthogonalDet）。PROB は `configs/b_prob_rt.yml` |
