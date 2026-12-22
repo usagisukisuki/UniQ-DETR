@@ -10,3 +10,5 @@ third_party/baselines_src/
 third_party/prob_data/
 third_party/prob_download/
 third_party/prob_eval_out/
+# experiment records and figures, kept locally only
+/analysis/

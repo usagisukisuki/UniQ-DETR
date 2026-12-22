@@ -47,7 +47,7 @@
 | `owod/eval/owod_eval.py` | 評価器。PROB の `open_world_eval.py` の移植で、PROB 公式重みで論文値を再現済み（`docs/EVAL_VALIDATION.md`） |
 | `tools/` | 学習、疑似ラベル作成（`make_pseudo_unk.py`）、推論設定の掃引（`sweep_pp.py`）、分析（`diag_unk_*.py`）、速度（`bench_fps.py`） |
 | `configs/baselines/` | 比較手法の RT-DETRv2 への移植（OW-DETR、CAT、RandBox、OrthogonalDet）。PROB は `configs/b_prob_rt.yml` |
-| `analysis/` | 最新の実験の記録。`G4_PLAN.md` は UniQ-DETR に至る経緯と全結果、`G3_SUMMARY.md` は前段のまとめ |
+| `analysis/`（リポジトリには含めていません） | 最新の実験の記録。`G4_PLAN.md` は UniQ-DETR に至る経緯と全結果、`G3_SUMMARY.md` は前段のまとめ |
 | `docs/` | 手法・結果・開発の説明（`METHODS.md`、`RESULTS.md`、`DATA.md`、`BASELINES_SETUP.md`、`DEVELOPMENT.md`、`UNIQ_DETR.md`）と、それ以前の記録（実装メモ、比較手法の移植、評価器の検証） |
 | `assets/` | README に載せる図（ロゴ、検出例、グラフ） |
 
