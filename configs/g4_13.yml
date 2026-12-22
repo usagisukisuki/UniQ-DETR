@@ -1,0 +1,7 @@
+# G4-13 (analysis/UNK_MISS_ANALYSIS.md 5.5): G4-12 without the dense box losses. G4-12 cut the unknown objects lost at
+# query selection (19.3% -> 5.2%) but those with no encoder proposal at IoU >= 0.5 rose 16.0% -> 40.6%; the dense L1 /
+# GIoU pull every proposal overlapping a known / pseudo box towards it. Only the dense VFL (score) is kept.
+__include__: ['./g4_12.yml']
+output_dir: ./outputs/g4_13
+OWCriterion:
+  enc_dense_box: False

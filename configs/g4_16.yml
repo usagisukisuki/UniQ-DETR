@@ -1,0 +1,34 @@
+# G4-16 (analysis/UNK_MISS_ANALYSIS.md 5.15): G4-8 with a learned unknown weight w instead of the hand-picked w = 12.
+# log w is one parameter of the decoder, trained by OWCriterion loss_unk_w on known objects only (no unknown label):
+# log w -> median of log p(c|q) - log u(q), so the unknown score w * u is on the known-score scale. Its gradient does
+# not reach the network, so the detector itself trains as G4-8. Inference and the in-training evaluation use
+# exp(log w) with the UniQ-DETR settings (configs/uniq_detr_g4_8.yml).
+__include__: ['./g4_8.yml']
+output_dir: ./outputs/g4_16
+OWRTDETRTransformerv2:
+  learn_unk_weight: True
+OWCriterion:
+  unk_w_pp: {unk_score: learned_qr, known_score: cls, known_slots: 20, unk_r_gamma: 1.0, unk_q_exp: 1.0,
+             unk_area_exp: 0.25}
+  weight_dict: {loss_unk_w: 0.01}   # small: the loss enters the global grad-norm clip (Adam makes the step size independent of it)
+OWPostProcessor:
+  unk_r_gamma: 1.0
+  unk_q_exp: 1.0
+  unk_area_exp: 0.25
+  learned_unk_weight: True
+optimizer:
+  type: AdamW
+  params:
+    -
+      params: '^(?=.*unk_log_w).*$'
+      lr: 0.01
+      weight_decay: 0.
+    -
+      params: '^(?=.*backbone)(?!.*norm).*$'
+      lr: 0.00001
+    -
+      params: '^(?=.*(?:encoder|decoder))(?=.*(?:norm|bn))(?!.*unk_log_w).*$'
+      weight_decay: 0.
+  lr: 0.0001
+  betas: [0.9, 0.999]
+  weight_decay: 0.0001

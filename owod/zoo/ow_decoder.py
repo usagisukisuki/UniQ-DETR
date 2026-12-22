@@ -85,6 +85,7 @@ class OWRTDETRTransformerv2(RTDETRTransformerv2):
                  enc_dense=False,              # G4-12: training outputs carry every encoder proposal (dense loss)
                  unk_select=0,                 # UNK_MISS D: query slots reserved for the unknown column (last), 0 = off
                  unk_select_base='all',        # UNK_MISS D: the other slots by max over all columns ('all') or known only
+                 learn_unk_weight=False,       # G4-16: learnable log w of the unknown score (OWCriterion loss_unk_w)
                  ):
         assert query_select_method in ('default', 'one2many', 'agnostic', 'objectness')
         super().__init__(
@@ -151,6 +152,9 @@ class OWRTDETRTransformerv2(RTDETRTransformerv2):
                 nn.init.constant_(h.bias, -math.log((1 - 0.01) / 0.01))
         self.use_unkobj = use_unkobj
         self.heldout_k = heldout_k
+        # G4-16: the unknown weight w = exp(unk_log_w) of OWPostProcessor (learned_unk_weight), trained by OWCriterion
+        # loss_unk_w only (no gradient into the network); returned with every output
+        self.unk_log_w = nn.Parameter(torch.zeros(())) if learn_unk_weight else None
         self.pseudo_label = pseudo_label
         self.o2m_queries = o2m_queries
         if use_unkobj:
@@ -361,7 +365,9 @@ class OWRTDETRTransformerv2(RTDETRTransformerv2):
             # F3: simulate unknowns with k random known classes. They are hidden from denoising here
             # (C6 cdn_mask) and from matching / all known-object losses in OWCriterion (heldout_mask);
             # only the 'unlabelled object' head sees them, as positives.
-            held = torch.randperm(self.num_classes, device=targets[0]['labels'].device)[:self.heldout_k]
+            # only real known classes (not the pseudo-unknown label of G4-1)
+            n_known = self.pseudo_label if self.pseudo_label is not None else self.num_classes
+            held = torch.randperm(n_known, device=targets[0]['labels'].device)[:self.heldout_k]
             for t in targets:
                 m = torch.isin(t['labels'], held)
                 t['heldout_mask'] = m
@@ -467,4 +473,6 @@ class OWRTDETRTransformerv2(RTDETRTransformerv2):
             if self.query_select_method == 'objectness':
                 heads['enc'] = self.enc_obj_head
             out['obj_heads'] = heads
+        if self.unk_log_w is not None:
+            out['unk_log_w'] = self.unk_log_w
         return out

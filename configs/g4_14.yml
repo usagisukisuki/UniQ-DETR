@@ -1,0 +1,7 @@
+# G4-14 (analysis/UNK_MISS_ANALYSIS.md 5.9): G4-13 with the dense encoder loss restricted to the unknown column and the
+# pseudo-unknown boxes. In G4-13 the dense known-class positives around every known GT likely crowded the 600 selected
+# slots (unknowns lost at query selection 19.3% -> 22.0%); here only proposals on pseudo-unknown boxes are pushed up.
+__include__: ['./g4_13.yml']
+output_dir: ./outputs/g4_14
+OWCriterion:
+  enc_dense_unk_only: True

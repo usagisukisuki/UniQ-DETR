@@ -50,7 +50,7 @@ def shown(d, known_thr, unk_thr):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('-c', '--config', default='configs/uniq_detr.yml')
+    ap.add_argument('-c', '--config', default='configs/uniq_detr_g4_8.yml')
     ap.add_argument('-r', '--resume', default='outputs/g4_8/best.pth')
     ap.add_argument('--unk-weight', type=float, default=12.)
     ap.add_argument('--known-thr', type=float, default=0.5)

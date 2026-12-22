@@ -8,7 +8,7 @@ medium < 96^2, large), coverage = some box has IoU >= 0.5 with it, at three stag
 For unknown GT covered by enc-all but not enc-sel: the selection rank of its best proposal, its stride level, and the
 max known / unknown encoder logit compared with the selected proposals.
 
-  uv run python tools/diag_small_cov.py -c configs/uniq_detr.yml -r outputs/g4_6/best.pth [--nq 900] [--size 640]
+  uv run python tools/diag_small_cov.py -c configs/uniq_detr_g4_8.yml -r outputs/g4_6/best.pth [--nq 900] [--size 640]
 """
 import argparse
 import json

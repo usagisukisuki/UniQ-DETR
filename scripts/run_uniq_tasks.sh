@@ -12,7 +12,7 @@ log() { echo "$(date '+%F %T') $*"; }
 TEACHER="-c configs/e2_obj.yml -r outputs/e2_pilot_bn/last.pth"
 for t in ${TASKS:-2 3 4}; do
   K=$((20 * t)); P=$((20 * (t - 1))); O=outputs/uniq_t$t
-  if [ $t -eq 2 ]; then PREV_CFG=configs/uniq_detr.yml; PREV=outputs/g4_8/best.pth
+  if [ $t -eq 2 ]; then PREV_CFG=configs/uniq_detr_g4_8.yml; PREV=outputs/g4_8/best.pth
   else PREV_CFG=configs/uniq_detr_t$((t - 1)).yml; PREV=outputs/uniq_t$((t - 1))/ft/last.pth; fi
   mkdir -p $O
   log "task $t: pseudo-unknown boxes"

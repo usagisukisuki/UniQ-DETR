@@ -1,0 +1,10 @@
+# UniQ-DETR inference with the G4-8 weights and the hand-picked w = 12 (the UniQ-DETR definition until 2026-11-19;
+# now configs/uniq_detr.yml = G4-16, learned w): 600 queries, unknown = w * o * sigmoid(u) * q * sigmoid(r) * (box area)^0.25,
+# top-100 only (no NMS, no dedup). Kept for the G4-8-era tools and Tasks 2-4.
+__include__: ['./g4_8.yml']
+output_dir: ./outputs/g4_8
+OWPostProcessor:
+  unk_r_gamma: 1.0
+  unk_q_exp: 1.0
+  unk_area_exp: 0.25
+  unk_weight: 12.0

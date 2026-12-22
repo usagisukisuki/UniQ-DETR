@@ -12,7 +12,7 @@ it. For GT lost at query selection, the encoder-score rank of its best overlappi
 num_queries by max-class encoder score). Every stage is also split by GT box size (COCO bins on the box area in
 original pixels: small < 32^2, medium < 96^2, large). Also the mean composition of the top-100 outputs (label x what it hits).
 
-  uv run python tools/diag_unk_funnel.py -c configs/uniq_detr.yml -r outputs/g4_8/best.pth --pp unk_weight=12
+  uv run python tools/diag_unk_funnel.py -c configs/uniq_detr_g4_8.yml -r outputs/g4_8/best.pth --pp unk_weight=12
 """
 import argparse
 import json
