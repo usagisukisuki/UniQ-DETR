@@ -69,6 +69,13 @@ RandBox (randbox_unk_k > 0; docs/baselines/RANDBOX_SPEC.md): with the one-to-man
     number of matched queries (one-to-many), as in RandBox.
 C3: among unmatched queries, the k_bg with the highest objectness (smallest d2) are
     excluded from the background (all-zero target) classification loss.
+G4-12 (enc_dense_weight > 0; analysis/UNK_MISS_ANALYSIS.md 5.2 A): the encoder losses act only on the num_queries
+    selected proposals, so an unknown object whose proposals rank low never receives a positive and stays low. An extra
+    dense loss over every valid proposal (outputs['enc_aux_outputs'][0]['enc_dense']): a proposal is a positive of the
+    GT (known + pseudo-unknown, as the encoder matching) it overlaps most when IoU >= enc_dense_iou, and each GT's
+    best-overlapping proposal is always one. VFL (target = IoU) + L1 + GIoU on the positives, normalised by their
+    number. Unless enc_dense_unk_neg, the unknown column has no negatives here (most unknown objects carry no pseudo
+    box; its background suppression stays with the one-to-one encoder loss).
 """
 
 import collections
@@ -83,6 +90,16 @@ from src.core import register
 from src.misc.dist_utils import get_world_size, is_dist_available_and_initialized
 from src.zoo.rtdetr.box_ops import box_cxcywh_to_xyxy, box_iou
 from src.zoo.rtdetr.rtdetrv2_criterion import RTDETRCriterionv2
+
+
+def _paired_giou(a, b):
+    """GIoU of a[i] with b[i] (xyxy), without the pairwise matrix."""
+    lt, rb = torch.max(a[:, :2], b[:, :2]), torch.min(a[:, 2:], b[:, 2:])
+    inter = (rb - lt).clamp(min=0).prod(1)
+    union = (a[:, 2:] - a[:, :2]).prod(1) + (b[:, 2:] - b[:, :2]).prod(1) - inter
+    iou = inter / union
+    hull = (torch.max(a[:, 2:], b[:, 2:]) - torch.min(a[:, :2], b[:, :2])).clamp(min=0).prod(1)
+    return iou - (hull - union) / hull
 
 __all__ = ['OWCriterion']
 
@@ -111,6 +128,7 @@ class OWCriterion(RTDETRCriterionv2):
                  unk_neg_iou=0.0,           # F2: unmatched queries with IoU >= this to a known GT -> unk target 0 (0 = off)
                  quality_min_iou=0.3,       # F1: queries with IoU >= this to a known GT get a quality target
                  pseudo_primary=False,      # G4-6: the one-to-one head r also learns the pseudo-unknown boxes
+                 enc_pseudo=False,          # G4-8: the encoder proposals (score + box) also match the pseudo-unknown boxes
                  primary_dup_iou=0.5,       # G: unmatched queries with IoU >= this to a known GT -> primary target 0
                  primary_bg_frac=0.0,       # G2: lowest-objectness fraction of far-from-GT queries -> target 0 (0 = off)
                  primary_bg_iou=0.3,        # G2: 'far from GT' = max IoU < this
@@ -126,6 +144,10 @@ class OWCriterion(RTDETRCriterionv2):
                  pseudo_excl_iou=0.0,       # B2: pseudo positives pairwise IoU < this (0 = off)
                  pseudo_dup_neg_iou=0.0,    # B2: duplicates of a pseudo positive -> unk target 0 (0 = off)
                  pseudo_ext_iou=0.5,        # G4-1: min IoU between a pseudo box and its positive query
+                 unkneg_iou=0.5,            # G4-11: loss_unkneg on queries with IoU >= this to a pseudo box (< to known GT)
+                 enc_dense_weight=0.0,      # G4-12: dense loss over every encoder proposal (0 = off)
+                 enc_dense_iou=0.5,         # G4-12: proposal IoU with a GT to be its positive
+                 enc_dense_unk_neg=False,   # G4-12: also negatives on the unknown column in the dense loss
                  o2m_k=0,                   # G4-3: GT repeats for the one-to-many group (0 = off)
                  o2m_weight=1.0,            # G4-3: weight of the one-to-many losses
                  o2m_known_slots=None,      # G4-3: classification columns used by the one-to-many VFL (None = all)
@@ -148,6 +170,7 @@ class OWCriterion(RTDETRCriterionv2):
         self.quality_min_iou = quality_min_iou
         self.primary_dup_iou = primary_dup_iou
         self.pseudo_primary = pseudo_primary
+        self.enc_pseudo = enc_pseudo
         self.primary_bg_frac = primary_bg_frac
         self.primary_bg_iou = primary_bg_iou
         self._obj_heads = None
@@ -163,6 +186,8 @@ class OWCriterion(RTDETRCriterionv2):
         self.pseudo_excl_iou = pseudo_excl_iou
         self.pseudo_dup_neg_iou = pseudo_dup_neg_iou
         self.pseudo_ext_iou = pseudo_ext_iou
+        self.unkneg_iou = unkneg_iou
+        self.enc_dense_weight, self.enc_dense_iou, self.enc_dense_unk_neg = enc_dense_weight, enc_dense_iou, enc_dense_unk_neg
         self.o2m_k = o2m_k
         self.o2m_weight = o2m_weight
         self.o2m_known_slots = o2m_known_slots
@@ -293,6 +318,23 @@ class OWCriterion(RTDETRCriterionv2):
             return {'loss_quality': logits.sum() * 0.}
         loss = F.binary_cross_entropy_with_logits(logits[m].float(), tgt[m], reduction='sum')
         return {'loss_quality': loss / max(float(m.sum()), 1.)}
+
+    def loss_unkneg(self, outputs, targets, indices):
+        """G4-11: queries on a pseudo-unknown box (IoU >= unkneg_iou to it, < unkneg_iou to every known GT, not matched to
+        a known GT) get plain BCE towards 0 on their max known-class logit. In the VFL these negatives weigh
+        alpha * p^gamma, which is almost nothing at the 0.05-0.3 scores that make up A-OSE."""
+        pb = box_cxcywh_to_xyxy(outputs['pred_boxes'].detach().float())
+        sel = self._max_iou_to_gt(outputs, targets) < self.unkneg_iou
+        on_pseudo = torch.zeros_like(sel)
+        for b, eb in enumerate(self._ext_boxes):
+            if len(eb):
+                on_pseudo[b] = box_iou(pb[b], box_cxcywh_to_xyxy(eb.float()))[0].max(-1).values >= self.unkneg_iou
+        sel &= on_pseudo
+        sel[self._get_src_permutation_idx(indices)] = False
+        logit = outputs['pred_logits'][..., :self.num_classes - 1].float().max(-1).values      # [B, Q] known columns
+        if not sel.any():
+            return logit.sum() * 0.
+        return F.binary_cross_entropy_with_logits(logit[sel], torch.zeros_like(logit[sel]))
 
     def _loss_unkobj(self, outputs, held_boxes, all_boxes, known_boxes=None):
         logits = outputs['pred_unkobj_logits']                    # [B, Q]
@@ -559,6 +601,8 @@ class OWCriterion(RTDETRCriterionv2):
             l_dict = self.get_loss(loss, outputs, t, i, num_boxes, **meta)
             l_dict = {k: l_dict[k] * self.weight_dict[k] for k in l_dict if k in self.weight_dict}
             losses.update({k + suffix: v for k, v in l_dict.items()})
+        if cls_ti is not None and 'loss_unkneg' in self.weight_dict and self.pseudo_score == 'ext':
+            losses['loss_unkneg' + suffix] = self.weight_dict['loss_unkneg'] * self.loss_unkneg(outputs, targets, indices)
         return losses
 
     # ------------------------------------------------------------------ forward
@@ -620,6 +664,47 @@ class OWCriterion(RTDETRCriterionv2):
         finally:
             self.num_classes = orig
         return losses
+
+    def _enc_dense_losses(self, logits, boxes, valid, targets):
+        """G4-12: logits [B, L, C], boxes [B, L, 4] (cxcywh, sigmoid), valid [B, L]; targets with known + pseudo GT."""
+        onehot, score = torch.zeros_like(logits), torch.zeros_like(logits)
+        src, tgt = [], []
+        for b, t in enumerate(targets):
+            T = len(t['boxes'])
+            if not T:
+                continue
+            iou = box_iou(box_cxcywh_to_xyxy(boxes[b].detach()), box_cxcywh_to_xyxy(t['boxes']))[0]
+            iou = iou.masked_fill(~valid[b, :, None], 0)
+            m, j = iou.max(1)
+            pos = m >= self.enc_dense_iou
+            best = iou.argmax(0)
+            pos[best] = True
+            j[best] = torch.arange(T, device=j.device)
+            m[best] = iou[best, torch.arange(T, device=j.device)]
+            p = pos.nonzero().squeeze(1)
+            onehot[b, p, t['labels'][j[p]]] = 1
+            score[b, p, t['labels'][j[p]]] = m[p].to(score.dtype)
+            src.append(boxes[b, p]); tgt.append(t['boxes'][j[p]])
+        num_pos = torch.as_tensor([float(onehot.sum().item())], device=logits.device)
+        if is_dist_available_and_initialized():
+            torch.distributed.all_reduce(num_pos)
+        num_pos = torch.clamp(num_pos / get_world_size(), min=1).item()
+        weight = self.alpha * F.sigmoid(logits).detach().pow(self.gamma) * (1 - onehot) + score
+        if not self.enc_dense_unk_neg:
+            weight[..., -1] = weight[..., -1] * onehot[..., -1]
+        weight = weight * valid[..., None].to(weight.dtype)
+        vfl = F.binary_cross_entropy_with_logits(logits, score, weight=weight, reduction='sum') / num_pos
+        if src:
+            src, tgt = torch.cat(src), torch.cat(tgt)
+            l1 = F.l1_loss(src, tgt, reduction='sum') / num_pos
+            # element-wise (positives can number tens of thousands; the pairwise matrix does not fit)
+            giou = (1 - _paired_giou(box_cxcywh_to_xyxy(src), box_cxcywh_to_xyxy(tgt))).sum() / num_pos
+        else:
+            l1 = giou = logits.sum() * 0
+        w = self.enc_dense_weight
+        return {'loss_enc_dense_vfl': w * self.weight_dict['loss_vfl'] * vfl,
+                'loss_enc_dense_bbox': w * self.weight_dict['loss_bbox'] * l1,
+                'loss_enc_dense_giou': w * self.weight_dict['loss_giou'] * giou}
 
     def _pseudo(self, outputs, targets, indices, attn_map, heads=None):
         if self.pseudo_score == 'ext':
@@ -683,11 +768,31 @@ class OWCriterion(RTDETRCriterionv2):
                     t['labels'] = torch.zeros_like(t["labels"])
             else:
                 enc_targets = targets
+            match_targets = targets
+            if self.enc_pseudo and not class_agnostic and self._ext_boxes is not None \
+                    and self._epoch >= self.attn_pseudo_start:
+                # G4-8: pseudo-unknown boxes join the encoder's one-to-one matching as 'unknown' GT, so the unknown
+                # column of the query-selection score and the proposal boxes learn them (normaliser: known + pseudo, so
+                # the encoder losses keep their scale)
+                unk = self.num_classes - 1
+                enc_targets = match_targets = [
+                    {'labels': torch.cat([t['labels'], torch.full((len(pb),), unk, dtype=t['labels'].dtype, device=t['labels'].device)]),
+                     'boxes': torch.cat([t['boxes'], pb.to(t['boxes'].dtype)])} for t, pb in zip(targets, self._ext_boxes)]
+                enc_num_boxes = torch.as_tensor([float(sum(len(t['labels']) for t in match_targets))],
+                                                device=outputs['pred_logits'].device)
+                if is_dist_available_and_initialized():
+                    torch.distributed.all_reduce(enc_num_boxes)
+                enc_num_boxes = torch.clamp(enc_num_boxes / get_world_size(), min=1).item()
+            else:
+                enc_num_boxes = num_boxes
             for i, aux in enumerate(outputs['enc_aux_outputs']):
-                indices = self.matcher(aux, targets)['indices']
+                indices = self.matcher(aux, match_targets)['indices']
                 self._e_step(aux, indices, heads)
                 ignore = self._bg_ignore_mask(aux, indices) if self.bg_ignore_enc else None
-                losses.update(self._apply_losses(aux, enc_targets, indices, num_boxes, f'_enc_{i}', ignore))
+                losses.update(self._apply_losses(aux, enc_targets, indices, enc_num_boxes, f'_enc_{i}', ignore))
+            dense = outputs['enc_aux_outputs'][0].get('enc_dense') if outputs['enc_aux_outputs'] else None
+            if self.enc_dense_weight > 0 and dense is not None and not class_agnostic:
+                losses.update(self._enc_dense_losses(*dense, match_targets))
             if class_agnostic:
                 self.num_classes = orig_num_classes
 
